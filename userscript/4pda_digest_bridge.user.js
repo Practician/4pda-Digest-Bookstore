@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         4PDA Digest Bridge (для 4pda_digest_mobile.html)
-// @namespace    https://github.com/Practician/Bookstore
-// @version      6.4.0
-// @description  Эмулирует AndroidBridge из приложения Bookstore для работы 4pda_digest_mobile.html напрямую в браузере с Tampermonkey/Violentmonkey
+// @namespace    https://github.com/Practician/4pda-Digest-Bookstore
+// @version      6.4.1
+// @description  Эмулирует AndroidBridge для работы 4pda_digest_mobile.html напрямую в браузере с Tampermonkey/Violentmonkey
 // @match        *://*/*4pda_digest_mobile.html*
 // @match        file:///*4pda_digest_mobile.html*
 // @grant        GM_xmlhttpRequest
@@ -34,6 +34,7 @@
                 url: url,
                 responseType: 'arraybuffer',
                 anonymous: false,
+                timeout: 20000,
                 onload: function(resp) {
                     try {
                         const bytes = new Uint8Array(resp.response);
@@ -43,18 +44,24 @@
                             binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
                         }
                         const b64 = btoa(binary);
+                        const finalUrl = resp.finalUrl || url;
                         if (typeof window.onForumPage === 'function') {
-                            window.onForumPage(callbackId, resp.status >= 200 && resp.status < 400, b64);
+                            window.onForumPage(callbackId, resp.status >= 200 && resp.status < 400, b64, finalUrl);
                         }
                     } catch (e) {
                         if (typeof window.onForumPage === 'function') {
-                            window.onForumPage(callbackId, false, null);
+                            window.onForumPage(callbackId, false, null, null);
                         }
                     }
                 },
                 onerror: function() {
                     if (typeof window.onForumPage === 'function') {
-                        window.onForumPage(callbackId, false, null);
+                        window.onForumPage(callbackId, false, null, null);
+                    }
+                },
+                ontimeout: function() {
+                    if (typeof window.onForumPage === 'function') {
+                        window.onForumPage(callbackId, false, null, null);
                     }
                 }
             });

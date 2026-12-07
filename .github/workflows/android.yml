@@ -27,9 +27,6 @@ jobs:
         with:
           gradle-version: '8.2'
 
-      - name: Encrypt HTML assets
-        run: python3 encrypt_assets.py
-
       - name: Decode Release Keystore (if secret is configured)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

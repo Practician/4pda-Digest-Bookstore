@@ -1,11 +1,13 @@
 package com.bookparser.digest
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,21 +32,18 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.bookparser.digest.web.AuthManager
-import com.bookparser.digest.web.EncryptedWebViewClient
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
@@ -61,8 +60,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webViewParser: WebView
+    private lateinit var forumContainer: LinearLayout
     private lateinit var webViewForum: WebView
-    private lateinit var forumTopBar: LinearLayout
     private lateinit var btnForumBackToDigest: Button
     private lateinit var tvForumUrl: TextView
 
@@ -74,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var authManager: AuthManager
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var isWaitingForLogin = false
+    private var pendingSaveFile: Pair<String, String>? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -99,9 +99,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingSaveFile
+        pendingSaveFile = null
+        if (pending == null) return@registerForActivityResult
+        if (granted) {
+            performSaveTxtFile(pending.first, pending.second)
+        } else {
+            AppLogger.w(TAG, "Нет разрешения WRITE_EXTERNAL_STORAGE для сохранения файла")
+            notifyFileSaved(false, "Нет разрешения на запись в папку Загрузки")
+        }
+    }
+
     private val logListener: (String) -> Unit = { _ ->
         runOnUiThread {
-            if (::logTextView.isInitialized && logPanel.visibility == View.VISIBLE) {
+            if (!isDestroyed && ::logTextView.isInitialized && logPanel.visibility == View.VISIBLE) {
                 logTextView.text = AppLogger.getAll()
                 logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
             }
@@ -112,11 +126,11 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        authManager = AuthManager(this)
+        authManager = AuthManager()
 
         webViewParser = findViewById(R.id.webViewParser)
+        forumContainer = findViewById(R.id.forumContainer)
         webViewForum = findViewById(R.id.webViewForum)
-        forumTopBar = findViewById(R.id.forumTopBar)
         btnForumBackToDigest = findViewById(R.id.btnForumBackToDigest)
         tvForumUrl = findViewById(R.id.tvForumUrl)
 
@@ -131,11 +145,22 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         AppLogger.addListener(logListener)
-        AppLogger.i(TAG, "Приложение запущено (4PDA Digest v6.4)")
+        AppLogger.i(TAG, "Приложение запущено (4PDA Digest v6.4.1)")
     }
 
     override fun onDestroy() {
         AppLogger.removeListener(logListener)
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        if (::webViewParser.isInitialized) {
+            webViewParser.stopLoading()
+            webViewParser.removeJavascriptInterface("AndroidBridge")
+            webViewParser.destroy()
+        }
+        if (::webViewForum.isInitialized) {
+            webViewForum.stopLoading()
+            webViewForum.destroy()
+        }
         super.onDestroy()
     }
 
@@ -184,27 +209,32 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
 
-        webViewParser.webViewClient = object : EncryptedWebViewClient(this) {
+        webViewParser.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 checkExistingAuth()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val target = request?.url?.toString() ?: return false
-                // Ссылки на 4pda.to из предпросмотра открываем во встроенном форуме или внешнем браузере
-                if (target.startsWith("http://") || target.startsWith("https://")) {
-                    if (target.contains("4pda.to")) {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase() ?: return false
+                if (scheme == "http" || scheme == "https") {
+                    val host = uri.host?.lowercase() ?: ""
+                    if (host == "4pda.to" || host.endsWith(".4pda.to")) {
                         showForumWebView()
-                        webViewForum.loadUrl(target)
-                        return true
+                        webViewForum.loadUrl(uri.toString())
                     } else {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                        return true
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        } catch (e: Exception) {
+                            AppLogger.w(TAG, "Не удалось открыть внешнюю ссылку: $uri (${e.message})")
+                            Toast.makeText(this@MainActivity, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+                        }
                     }
+                    return true
                 }
                 return false
             }
@@ -248,7 +278,7 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
             loadWithOverviewMode = true
             userAgentString = USER_AGENT_DESKTOP
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             builtInZoomControls = true
             displayZoomControls = false
         }
@@ -262,16 +292,8 @@ class MainActivity : AppCompatActivity() {
                 val cookies = CookieManager.getInstance().getCookie(url)
                     ?: CookieManager.getInstance().getCookie("https://4pda.to")
                     ?: ""
-                val memberCookie = cookies.split(";").map { it.trim() }.find { it.startsWith("member_id=") }
-                val passHashCookie = cookies.split(";").map { it.trim() }.find { it.startsWith("pass_hash=") }
 
-                val hasValidSession = memberCookie != null &&
-                        memberCookie != "member_id=0" &&
-                        memberCookie != "member_id=" &&
-                        passHashCookie != null &&
-                        passHashCookie != "pass_hash=0"
-
-                if (hasValidSession) {
+                if (authManager.hasValidSession(cookies)) {
                     saveCookies(cookies)
                     CookieManager.getInstance().flush()
 
@@ -298,7 +320,7 @@ class MainActivity : AppCompatActivity() {
                         })();
                         """.trimIndent()
                     ) { result ->
-                        val extracted = result?.removeSurrounding("\"")?.takeIf {
+                        val extracted = decodeJsString(result)?.takeIf {
                             it.isNotBlank() && it != "null"
                         }
                         if (extracted != null) {
@@ -306,7 +328,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         val finalUsername = extracted ?: getSavedUsername() ?: "4PDA User"
                         AppLogger.i(TAG, "Авторизация 4PDA подтверждена: $finalUsername")
-                        parserCallback("window.onAuthStateChanged(true, '${finalUsername.escapeJs()}')")
+                        parserCallback("window.onAuthStateChanged(true, ${jsQuote(finalUsername)})")
 
                         if (isWaitingForLogin && !url.contains("act=auth") && !url.contains("act=login")) {
                             isWaitingForLogin = false
@@ -330,10 +352,10 @@ class MainActivity : AppCompatActivity() {
                     logPanel.visibility == View.VISIBLE -> {
                         logPanel.visibility = View.GONE
                     }
-                    webViewForum.visibility == View.VISIBLE && webViewForum.canGoBack() -> {
+                    forumContainer.visibility == View.VISIBLE && webViewForum.canGoBack() -> {
                         webViewForum.goBack()
                     }
-                    webViewForum.visibility == View.VISIBLE -> {
+                    forumContainer.visibility == View.VISIBLE -> {
                         showParserWebView()
                         syncAuthToWebView()
                     }
@@ -360,7 +382,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncAuthToWebView() {
         val loggedIn = authManager.isLoggedIn()
         val username = if (loggedIn) (getSavedUsername() ?: "4PDA User") else ""
-        parserCallback("window.onAuthStateChanged($loggedIn, '${username.escapeJs()}')")
+        parserCallback("window.onAuthStateChanged($loggedIn, ${jsQuote(username)})")
     }
 
     private fun saveCookies(cookies: String) {
@@ -377,7 +399,7 @@ class MainActivity : AppCompatActivity() {
     private fun restoreCookies(cookies: String) {
         val cm = CookieManager.getInstance()
         cookies.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { cookiePair ->
-            cm.setCookie("https://4pda.to", "$cookiePair; Domain=.4pda.to; Path=/")
+            cm.setCookie("https://4pda.to", "$cookiePair; Domain=.4pda.to; Path=/; Secure")
         }
         cm.flush()
     }
@@ -401,36 +423,87 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showForumWebView() {
-        forumTopBar.visibility = View.VISIBLE
-        webViewForum.visibility = View.VISIBLE
+        forumContainer.visibility = View.VISIBLE
         webViewParser.visibility = View.GONE
     }
 
     private fun showParserWebView() {
-        forumTopBar.visibility = View.GONE
-        webViewForum.visibility = View.GONE
+        isWaitingForLogin = false
+        forumContainer.visibility = View.GONE
         webViewParser.visibility = View.VISIBLE
     }
 
     private fun parserCallback(jsCode: String) {
         runOnUiThread {
-            if (::webViewParser.isInitialized) {
+            if (!isDestroyed && ::webViewParser.isInitialized) {
                 webViewParser.evaluateJavascript(jsCode, null)
             }
         }
     }
 
-    private fun String.escapeJs(): String {
-        return this
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "")
+    private fun jsQuote(value: String): String {
+        return JSONObject.quote(value)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
+
+    private fun decodeJsString(rawResult: String?): String? {
+        if (rawResult.isNullOrBlank() || rawResult == "null") return null
+        return try {
+            JSONArray("[$rawResult]").optString(0, "").ifBlank { null }
+        } catch (_: Exception) {
+            rawResult.removeSurrounding("\"").ifBlank { null }
+        }
+    }
+
+    private fun sanitizeFileName(rawName: String): String {
+        val base = File(rawName.trim()).name
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+        return base.ifBlank { "novinki_knigohranilisha_post.txt" }
+    }
+
+    private fun notifyFileSaved(ok: Boolean, message: String) {
+        parserCallback("if (typeof window.onFileSaved === 'function') window.onFileSaved($ok, ${jsQuote(message)})")
+    }
+
+    private fun performSaveTxtFile(fileName: String, content: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val safeName = sanitizeFileName(fileName)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, "text/plain; charset=utf-8")
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("MediaStore вернул пустой URI")
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("Не удалось открыть поток записи")
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        throw IllegalStateException("Не удалось создать папку Загрузки")
+                    }
+                    val file = File(dir, safeName)
+                    FileOutputStream(file).use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                AppLogger.i(TAG, "Файл сохранён в Загрузки: $safeName")
+                notifyFileSaved(true, "Файл $safeName сохранён в Загрузки")
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Ошибка сохранения файла $safeName", e)
+                notifyFileSaved(false, "Ошибка сохранения файла: ${e.message ?: "неизвестная ошибка"}")
+            }
+        }
     }
 
     /**
-     * JavaScript-мост AndroidBridge (полная совместимость с 4pda_digest_mobile.html и Practician/Bookstore).
+     * JavaScript-мост AndroidBridge для 4pda_digest_mobile.html.
      */
     inner class ParserJsInterface {
 
@@ -447,12 +520,13 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openForumUrl(url: String) {
             runOnUiThread {
-                AppLogger.i(TAG, "Открытие страницы форума: $url")
-                if (url.contains("act=auth") || url.contains("act=login")) {
+                val targetUrl = url.ifBlank { URL_FORUM_BASE }
+                AppLogger.i(TAG, "Открытие страницы форума: $targetUrl")
+                if (targetUrl.contains("act=auth") || targetUrl.contains("act=login")) {
                     isWaitingForLogin = true
                 }
                 showForumWebView()
-                webViewForum.loadUrl(url.ifBlank { URL_FORUM_BASE })
+                webViewForum.loadUrl(targetUrl)
             }
         }
 
@@ -469,7 +543,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun goBack() {
             runOnUiThread {
-                if (webViewForum.visibility == View.VISIBLE) {
+                if (forumContainer.visibility == View.VISIBLE) {
                     showParserWebView()
                     syncAuthToWebView()
                 } else if (webViewParser.canGoBack()) {
@@ -478,10 +552,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        @JavascriptInterface
+        fun copyToClipboard(text: String): Boolean {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("4PDA Digest BBCode", text))
+                true
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Ошибка копирования в буфер обмена", e)
+                false
+            }
+        }
+
         /**
-         * Нативный загрузчик страниц 4PDA с куками приложения (вызывается из bridgeFetchBytes в 4pda_digest_mobile.html).
-         * Возвращает сырые байты ответа в Base64 через window.onForumPage(callbackId, ok, b64Bytes),
-         * чтобы JS-движок BKT корректно декодировал windows-1251 / UTF-8.
+         * Нативный загрузчик страниц 4PDA с куками приложения.
+         * Возвращает байты в Base64 и финальный URL после редиректов через:
+         * window.onForumPage(callbackId, ok, b64Bytes, finalUrl)
          */
         @JavascriptInterface
         fun fetchForumPage(url: String, callbackId: String) {
@@ -504,18 +590,23 @@ class MainActivity : AppCompatActivity() {
 
                     httpClient.newCall(reqBuilder.build()).execute().use { response ->
                         val bytes = response.body?.bytes()
+                        val finalUrl = response.request.url.toString()
                         if (response.isSuccessful && bytes != null && bytes.isNotEmpty()) {
                             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                            AppLogger.d(TAG, "fetchForumPage OK (${bytes.size} B): $url")
-                            parserCallback("window.onForumPage('${callbackId.escapeJs()}', true, '$b64')")
+                            AppLogger.d(TAG, "fetchForumPage OK (${bytes.size} B): $finalUrl")
+                            parserCallback(
+                                "window.onForumPage(${jsQuote(callbackId)}, true, ${jsQuote(b64)}, ${jsQuote(finalUrl)})"
+                            )
                         } else {
                             AppLogger.w(TAG, "fetchForumPage HTTP ${response.code}: $url")
-                            parserCallback("window.onForumPage('${callbackId.escapeJs()}', false, null)")
+                            parserCallback(
+                                "window.onForumPage(${jsQuote(callbackId)}, false, null, ${jsQuote(finalUrl)})"
+                            )
                         }
                     }
                 } catch (e: Exception) {
                     AppLogger.e(TAG, "fetchForumPage ошибка: $url", e)
-                    parserCallback("window.onForumPage('${callbackId.escapeJs()}', false, null)")
+                    parserCallback("window.onForumPage(${jsQuote(callbackId)}, false, null, null)")
                 }
             }
         }
@@ -525,34 +616,20 @@ class MainActivity : AppCompatActivity() {
          */
         @JavascriptInterface
         fun saveTxtFile(fileName: String, content: String) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val safeName = fileName.ifBlank { "novinki_knigohranilisha_post.txt" }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                            put(MediaStore.Downloads.MIME_TYPE, "text/plain; charset=utf-8")
-                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                        }
-                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        if (uri != null) {
-                            contentResolver.openOutputStream(uri)?.use { out ->
-                                out.write(content.toByteArray(Charsets.UTF_8))
-                            }
-                        }
-                    } else {
-                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                        if (!dir.exists()) dir.mkdirs()
-                        val file = File(dir, safeName)
-                        FileOutputStream(file).use { out ->
-                            out.write(content.toByteArray(Charsets.UTF_8))
-                        }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val hasPerm = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasPerm) {
+                    runOnUiThread {
+                        pendingSaveFile = fileName to content
+                        storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     }
-                    AppLogger.i(TAG, "Файл сохранён в Загрузки: $safeName")
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Ошибка сохранения файла $fileName", e)
+                    return
                 }
             }
+            performSaveTxtFile(fileName, content)
         }
 
         @JavascriptInterface
@@ -574,76 +651,6 @@ class MainActivity : AppCompatActivity() {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun nativeRequestWithProxy(
-            url: String,
-            method: String,
-            body: String,
-            headersJson: String,
-            callbackJsId: String,
-            proxyType: String,
-            proxyHost: String,
-            proxyPort: Int
-        ) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val clientBuilder = OkHttpClient.Builder()
-                        .connectTimeout(30, TimeUnit.SECONDS)
-                        .readTimeout(30, TimeUnit.SECONDS)
-
-                    if (proxyType.isNotEmpty() && proxyHost.isNotEmpty() && proxyPort > 0) {
-                        val proxy = if (proxyType.equals("socks5", ignoreCase = true)) {
-                            Proxy(Proxy.Type.SOCKS, InetSocketAddress(proxyHost, proxyPort))
-                        } else {
-                            Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort))
-                        }
-                        clientBuilder.proxy(proxy)
-                    }
-
-                    val client = clientBuilder.build()
-                    val requestBuilder = Request.Builder().url(url)
-
-                    if (headersJson.isNotEmpty()) {
-                        val headersObj = JSONObject(headersJson)
-                        headersObj.keys().forEach { key ->
-                            if (!key.equals("Accept-Encoding", ignoreCase = true)) {
-                                requestBuilder.header(key, headersObj.getString(key))
-                            }
-                        }
-                    }
-
-                    if (method.equals("POST", ignoreCase = true)) {
-                        val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
-                        requestBuilder.post(body.toRequestBody(mediaType))
-                    }
-
-                    client.newCall(requestBuilder.build()).execute().use { response ->
-                        val respBody = response.body?.string() ?: ""
-                        if (response.isSuccessful) {
-                            val b64 = Base64.encodeToString(
-                                respBody.toByteArray(Charsets.UTF_8),
-                                Base64.NO_WRAP
-                            )
-                            parserCallback("window.onNativeResponse('${callbackJsId.escapeJs()}', null, '$b64')")
-                        } else {
-                            val err = "HTTP ${response.code}: $respBody"
-                            val b64Err = Base64.encodeToString(
-                                err.toByteArray(Charsets.UTF_8),
-                                Base64.NO_WRAP
-                            )
-                            parserCallback("window.onNativeResponse('${callbackJsId.escapeJs()}', '$b64Err', null)")
-                        }
-                    }
-                } catch (e: Exception) {
-                    val b64Err = Base64.encodeToString(
-                        (e.message ?: "Error").toByteArray(Charsets.UTF_8),
-                        Base64.NO_WRAP
-                    )
-                    parserCallback("window.onNativeResponse('${callbackJsId.escapeJs()}', '$b64Err', null)")
                 }
             }
         }

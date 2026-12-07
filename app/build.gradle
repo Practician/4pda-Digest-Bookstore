@@ -11,8 +11,8 @@ android {
         applicationId "com.bookparser.digest"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "6.4.0"
+        versionCode (System.getenv("GITHUB_RUN_NUMBER")?.toInteger() ?: 1)
+        versionName "6.4.1"
     }
 
     signingConfigs {
@@ -33,7 +33,8 @@ android {
             versionNameSuffix "-debug"
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             if (signingConfigs.release.storeFile != null) {
                 signingConfig signingConfigs.release
             } else {
@@ -63,7 +64,6 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.7.0'
     implementation 'com.google.android.material:material:1.11.0'
-    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
 }

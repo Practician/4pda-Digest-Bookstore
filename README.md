@@ -4,7 +4,7 @@
 
 *Ежедневные новинки Книгохранилища — теперь в один тап*
 
-![Version](https://img.shields.io/badge/версия-6.4.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/версия-6.4.1-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/платформа-Android-green?style=flat-square&logo=android&logoColor=white)
 ![Build](https://img.shields.io/github/actions/workflow/status/Practician/4pda-Digest-Bookstore/android.yml?style=flat-square&label=сборка)
 ![Release](https://img.shields.io/github/v/release/Practician/4pda-Digest-Bookstore?style=flat-square&label=APK)
@@ -60,7 +60,7 @@
 <summary><b>🖥 На своём ПК</b></summary>
 
 ```bash
-./gradlew assembleRelease
+gradle assembleRelease
 ```
 
 Готовый файл: <code>app/build/outputs/apk/release/…-release.apk</code>
