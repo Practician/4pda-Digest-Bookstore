@@ -12,14 +12,18 @@ android {
         minSdk 24
         targetSdk 34
         versionCode (System.getenv("GITHUB_RUN_NUMBER")?.toInteger() ?: 1)
-        versionName "6.4.4"
+        versionName "6.4.5"
     }
 
     signingConfigs {
         release {
             def ksEnv = System.getenv("RELEASE_STORE_FILE")
             def ksFile = ksEnv ? new File(ksEnv).isAbsolute() ? file(ksEnv) : rootProject.file(ksEnv.replaceFirst(/^\.\.\//, "")) : rootProject.file("release-key.jks")
-            println "Release signing keystore: ${ksFile} exists=${ksFile.exists()}"
+            def ksPass = System.getenv("RELEASE_STORE_PASSWORD")
+            println "Release signing keystore: ${ksFile} exists=${ksFile.exists()} passwordSet=${ksPass != null && !ksPass.isEmpty()}"
+            if (System.getenv("GITHUB_ACTIONS") == "true" && (!ksFile.exists() || ksPass == null || ksPass.isEmpty())) {
+                throw new GradleException("CI release signing incomplete: keystoreExists=${ksFile.exists()} passwordSet=${ksPass != null && !ksPass.isEmpty()}")
+            }
             if (ksFile.exists()) {
                 storeFile ksFile
                 storeType "PKCS12"
@@ -38,13 +42,7 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            if (signingConfigs.release.storeFile != null) {
-                signingConfig signingConfigs.release
-            } else if (System.getenv("GITHUB_ACTIONS") == "true") {
-                throw new GradleException("Release keystore not found in CI; refusing to sign release APK with debug key")
-            } else {
-                signingConfig signingConfigs.debug
-            }
+            signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
