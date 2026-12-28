@@ -12,14 +12,16 @@ android {
         minSdk 24
         targetSdk 34
         versionCode (System.getenv("GITHUB_RUN_NUMBER")?.toInteger() ?: 1)
-        versionName "6.4.3"
+        versionName "6.4.4"
     }
 
     signingConfigs {
         release {
-            def ksFile = System.getenv("RELEASE_STORE_FILE")
-            if (ksFile != null && file(ksFile).exists()) {
-                storeFile file(ksFile)
+            def ksEnv = System.getenv("RELEASE_STORE_FILE")
+            def ksFile = ksEnv ? new File(ksEnv).isAbsolute() ? file(ksEnv) : rootProject.file(ksEnv.replaceFirst(/^\.\.\//, "")) : rootProject.file("release-key.jks")
+            println "Release signing keystore: ${ksFile} exists=${ksFile.exists()}"
+            if (ksFile.exists()) {
+                storeFile ksFile
                 storeType "PKCS12"
                 storePassword System.getenv("RELEASE_STORE_PASSWORD")
                 keyAlias System.getenv("RELEASE_KEY_ALIAS") ?: "bookstore-key"
@@ -38,6 +40,8 @@ android {
             shrinkResources true
             if (signingConfigs.release.storeFile != null) {
                 signingConfig signingConfigs.release
+            } else if (System.getenv("GITHUB_ACTIONS") == "true") {
+                throw new GradleException("Release keystore not found in CI; refusing to sign release APK with debug key")
             } else {
                 signingConfig signingConfigs.debug
             }
