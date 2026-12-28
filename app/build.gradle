@@ -20,6 +20,7 @@ android {
             def ksFile = System.getenv("RELEASE_STORE_FILE")
             if (ksFile != null && file(ksFile).exists()) {
                 storeFile file(ksFile)
+                storeType "PKCS12"
                 storePassword System.getenv("RELEASE_STORE_PASSWORD")
                 keyAlias System.getenv("RELEASE_KEY_ALIAS") ?: "bookstore-key"
                 keyPassword System.getenv("RELEASE_KEY_PASSWORD") ?: System.getenv("RELEASE_STORE_PASSWORD")
