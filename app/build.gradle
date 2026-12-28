@@ -12,7 +12,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode (System.getenv("GITHUB_RUN_NUMBER")?.toInteger() ?: 1)
-        versionName "6.4.5"
+        versionName "6.4.6"
     }
 
     signingConfigs {
@@ -23,6 +23,17 @@ android {
             println "Release signing keystore: ${ksFile} exists=${ksFile.exists()} passwordSet=${ksPass != null && !ksPass.isEmpty()}"
             if (System.getenv("GITHUB_ACTIONS") == "true" && (!ksFile.exists() || ksPass == null || ksPass.isEmpty())) {
                 throw new GradleException("CI release signing incomplete: keystoreExists=${ksFile.exists()} passwordSet=${ksPass != null && !ksPass.isEmpty()}")
+            }
+            if (System.getenv("GITHUB_ACTIONS") == "true") {
+                def ks = java.security.KeyStore.getInstance("PKCS12")
+                ksFile.withInputStream { ks.load(it, ksPass.toCharArray()) }
+                def aliases = Collections.list(ks.aliases())
+                def cert = ks.getCertificate("bookstore-key")
+                def fp = cert ? java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).encodeHex().toString() : "none"
+                println "Keystore aliases=${aliases} certSha256=${fp} size=${ksFile.length()}"
+                if (fp != "1e0a74d8704a63fc62586a674766e4b529a654b17be5257d0a2f7e3ee7a16052") {
+                    throw new GradleException("Keystore cert mismatch: aliases=${aliases} sha256=${fp} size=${ksFile.length()}")
+                }
             }
             if (ksFile.exists()) {
                 storeFile ksFile
