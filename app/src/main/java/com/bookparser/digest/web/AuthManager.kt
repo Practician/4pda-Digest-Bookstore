@@ -12,13 +12,19 @@ class AuthManager {
             ?: ""
     }
 
+    /** ID текущего пользователя из кук сессии; null, если сессии нет. */
+    fun memberId(cookies: String = getCookies()): String? {
+        val value = cookies.split(";").map { it.trim() }
+            .find { it.startsWith("member_id=") }
+            ?.removePrefix("member_id=")
+            ?.trim()
+        return value?.takeIf { it.isNotEmpty() && it != "0" && it.all(Char::isDigit) }
+    }
+
     fun hasValidSession(cookies: String): Boolean {
-        val parts = cookies.split(";").map { it.trim() }
-        val memberCookie = parts.find { it.startsWith("member_id=") }
-        val passHash = parts.find { it.startsWith("pass_hash=") }
-        return memberCookie != null &&
-            memberCookie != "member_id=0" &&
-            memberCookie != "member_id=" &&
+        val passHash = cookies.split(";").map { it.trim() }
+            .find { it.startsWith("pass_hash=") }
+        return memberId(cookies) != null &&
             passHash != null &&
             passHash != "pass_hash=0" &&
             passHash != "pass_hash="

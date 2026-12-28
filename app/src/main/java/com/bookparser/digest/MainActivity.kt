@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "4pda_auth_prefs"
         private const val KEY_COOKIES = "saved_cookies"
         private const val KEY_USERNAME = "saved_username"
+        private const val KEY_USERNAME_MEMBER_ID = "saved_username_member_id"
         private const val URL_DIGEST_ASSET = "file:///android_asset/4pda_digest_mobile.html"
         private const val URL_FORUM_BASE = "https://4pda.to/forum/index.php"
         private const val USER_AGENT_DESKTOP =
@@ -297,44 +298,54 @@ class MainActivity : AppCompatActivity() {
                     saveCookies(cookies)
                     CookieManager.getInstance().flush()
 
+                    val memberId = authManager.memberId(cookies)
                     webViewForum.evaluateJavascript(
+                        // Ник берём только у ссылки на СВОЙ профиль (showuser=<member_id>
+                        // из кук сессии) или из шапки залогиненного пользователя.
+                        // Первая попавшаяся ссылка showuser на странице — это автор
+                        // темы/последнего поста, а не текущий пользователь.
                         """
                         (function() {
-                            var userMenu = document.querySelector('#user-menu');
-                            var username = '';
-                            if (userMenu) {
-                                var nameElement = userMenu.querySelector('.name, span, a');
-                                if (nameElement) username = nameElement.innerText.trim();
+                            var memberId = ${jsQuote(memberId ?: "")};
+                            function clean(t) {
+                                t = (t || '').trim();
+                                return (t && t.length < 40 && !/профиль|выход|войти|регистрац/i.test(t)) ? t : '';
                             }
-                            if (!username) {
-                                var links = document.querySelectorAll('a[href*="showuser"]');
+                            if (memberId) {
+                                var links = document.querySelectorAll('a[href*="showuser="]');
                                 for (var i = 0; i < links.length; i++) {
-                                    var t = links[i].innerText.trim();
-                                    if (t && t.length < 40 && !/профиль|выход/i.test(t)) {
-                                        username = t;
-                                        break;
+                                    var href = links[i].getAttribute('href') || '';
+                                    var m = href.match(/showuser=(\d+)/);
+                                    if (m && m[1] === memberId) {
+                                        var own = clean(links[i].innerText || links[i].textContent);
+                                        if (own) return own;
                                     }
                                 }
                             }
-                            return username;
+                            var el = document.querySelector('#header-member-link, #user-menu .name, [data-member-name]');
+                            if (el) {
+                                return clean((el.getAttribute && el.getAttribute('data-member-name')) || el.innerText || el.textContent);
+                            }
+                            return '';
                         })();
                         """.trimIndent()
                     ) { result ->
                         val extracted = decodeJsString(result)?.takeIf {
                             it.isNotBlank() && it != "null"
                         }
-                        if (extracted != null) {
-                            saveUsername(extracted)
+                        if (extracted != null && memberId != null) {
+                            saveUsername(extracted, memberId)
                         }
-                        val finalUsername = extracted ?: getSavedUsername() ?: "4PDA User"
-                        AppLogger.i(TAG, "Авторизация 4PDA подтверждена: $finalUsername")
+                        // Не определили ник надёжно — пустая строка, а не чужое имя.
+                        val finalUsername = extracted ?: getSavedUsername() ?: ""
+                        AppLogger.i(TAG, "Авторизация 4PDA подтверждена" + if (finalUsername.isBlank()) " (имя не определено)" else ": $finalUsername")
                         parserCallback("window.onAuthStateChanged(true, ${jsQuote(finalUsername)})")
 
                         if (isWaitingForLogin && !url.contains("act=auth") && !url.contains("act=login")) {
                             isWaitingForLogin = false
                             Toast.makeText(
                                 this@MainActivity,
-                                "Вход выполнен: $finalUsername",
+                                if (finalUsername.isBlank()) "Вход выполнен" else "Вход выполнен: $finalUsername",
                                 Toast.LENGTH_SHORT
                             ).show()
                             showParserWebView()
@@ -381,7 +392,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncAuthToWebView() {
         val loggedIn = authManager.isLoggedIn()
-        val username = if (loggedIn) (getSavedUsername() ?: "4PDA User") else ""
+        val username = if (loggedIn) (getSavedUsername() ?: "") else ""
         parserCallback("window.onAuthStateChanged($loggedIn, ${jsQuote(username)})")
     }
 
@@ -404,15 +415,28 @@ class MainActivity : AppCompatActivity() {
         cm.flush()
     }
 
-    private fun saveUsername(username: String) {
+    private fun saveUsername(username: String, memberId: String) {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .edit()
             .putString(KEY_USERNAME, username)
+            .putString(KEY_USERNAME_MEMBER_ID, memberId)
             .apply()
     }
 
+    /**
+     * Сохранённый ник отдаём только если он привязан к текущему member_id.
+     * Старые записи без привязки (могли содержать чужое имя из-за бага
+     * с первой ссылкой showuser) и записи другого аккаунта сбрасываем.
+     */
     private fun getSavedUsername(): String? {
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_USERNAME, null)
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val saved = prefs.getString(KEY_USERNAME, null) ?: return null
+        val boundMemberId = prefs.getString(KEY_USERNAME_MEMBER_ID, null)
+        if (boundMemberId == null || boundMemberId != authManager.memberId()) {
+            prefs.edit().remove(KEY_USERNAME).remove(KEY_USERNAME_MEMBER_ID).apply()
+            return null
+        }
+        return saved.takeIf { it.isNotBlank() }
     }
 
     private fun clearCookies() {
@@ -510,7 +534,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getAuthState(): String {
             val loggedIn = authManager.isLoggedIn()
-            val username = if (loggedIn) (getSavedUsername() ?: "4PDA User") else ""
+            val username = if (loggedIn) (getSavedUsername() ?: "") else ""
             return JSONObject().apply {
                 put("loggedIn", loggedIn)
                 put("username", username)
